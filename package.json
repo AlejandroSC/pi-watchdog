@@ -1,11 +1,14 @@
 {
-  "name": "pi-watchdog",
+  "name": "@alejandrosc/pi-watchdog",
   "version": "0.1.0-alpha.1",
   "type": "module",
   "keywords": [
     "pi-package",
     "watchdog"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "pi": {
     "extensions": [
       "./index.ts"

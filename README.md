@@ -7,7 +7,7 @@
 ### Install
 
 ```bash
-pi install npm:pi-watchdog
+pi install npm:@alejandrosc/pi-watchdog@alpha
 ```
 
 Turn on enforcement in `~/.pi/agent/watchdog.json`:
