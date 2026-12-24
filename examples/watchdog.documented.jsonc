@@ -1,0 +1,345 @@
+// Documented reference configuration for pi-watchdog.
+// Save valid JSON (without comments) as ~/.pi/agent/watchdog.json (global)
+// or <project>/.pi/watchdog.json (project-local).
+// All fields are optional; omitted fields inherit sensible built-in defaults.
+{
+  // Enforcement mode:
+  // - "observe" (default): run all detectors and notify host only (never blocks or injects nudges).
+  //                        With `auditLog: null`, events are NOT persisted to disk; set `PI_WATCHDOG_LOG=1`
+  //                        or `auditLog: true` to record match details for tuning.
+  // - "warn": advisory-only; notify host (log if `auditLog` is enabled) AND inject one-shot
+  //           <watchdog-warnings> into the next agent turn so the model can self-correct
+  // - "on": enforce blocks, per-run block budget, mid-turn stream abort, and circuit-breaker termination;
+  //         advisory-only warnings (e.g. `bash-loop` warn action, `read-offset` warn-tier) also queue
+  //         one-shot `<watchdog-warnings>` nudges when no block occurs on that call
+  // - "off": disable prompt injection, startup warning, and all detectors/turn checks
+  "mode": "observe",
+
+  // Suppress prompt-injected content via systemPromptOptions.sections. Currently this disables BOTH:
+  //   - the static <watchdog> rules section (~85-105 tokens, injected every turn)
+  //   - the one-shot post-compaction <watchdog-digest> (~35-80 tokens, injected once after
+  //     session_compact when prior failures/writes/blocks exist, then cleared)
+  // Keeping this false prevents loops upfront at modest fixed prompt cost.
+  // Note: transient <watchdog-warnings> deliver even with disablePrompt: true — that channel
+  // is not gated on disablePrompt. It fires in "warn" mode (all matches) and in "on" mode
+  // for advisory-only matches where no block occurred on the same call.
+  "disablePrompt": false,
+
+  // Suppress the one-time startup notice emitted when running in non-blocking "observe" or "warn" mode.
+  // Set to true if you intentionally run audit-only or advisory-only without startup reminders.
+  "disableStartupWarning": false,
+
+  // Suppress automatic host UI notifications (`ctx.ui.notify` alerts, warnings, startup blurbs, config
+  // tamper notices, and block/terminate messages). Default false (notifications enabled).
+  // Does not suppress blocking, in-band `<watchdog-warnings>` nudges, audit logging, or explicit
+  // `/watchdog` slash-command replies.
+  "disableNotifications": false,
+
+  // Terminate run (terminate: true) when block friction reaches this ceiling (0 = disabled).
+  // Uses asymmetric CUSUM decay: writes/edits/subagent spawns reset friction immediately, while
+  // benign reads require 2 clean calls in a row to decay friction by 1 (prevents block-read evasion).
+  "maxConsecutiveBlocks": 5,
+
+  // Optional cap on total blocked calls across the entire run (including non-consecutive);
+  // reaching this ceiling terminates the run. Default 0 globally; long-running coder/write-only
+  // presets set 150 and orchestrator sets 200 under subagents.roleOverrides.
+  "maxTotalBlocks": 0,
+
+  // Terminate immediately if the exact same tool+argsKey is retried and blocked
+  // this many times in a run, even if other allowed calls happened in between (0 = disabled).
+  "blockLoopThreshold": 3,
+
+  // Maximum number of executed tool calls retained in the sliding run window (integer >= 10)
+  "maxWindowCalls": 40,
+
+  // Consecutive identical tool+args calls with unchanged output/error allowed before blocking
+  // (3 allows calls 1..3 and blocks the 4th; also caps intra-batch parallel duplicates).
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "repeatThreshold": 3,
+
+  // Hard ceiling for consecutive identical NON-polling calls even when outputs keep changing.
+  // Polling tools (subagents.pollingTools) use subagents.pollingMaxRepeats instead.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "repeatMaxChangingOutput": 15,
+
+  // Number of full period-2 (A-B) or period-3 (A-B-C) repetitions before blocking.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "cycleRepeats": 3,
+
+  // Occurrences of the same tool+args within `frequencyWindow` calls before blocking.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "frequencyThreshold": 10,
+
+  // Sliding call window size evaluated by the frequency detector (integer >= 4)
+  "frequencyWindow": 20,
+
+  // Distinct read/search calls returning identical non-trivial output before blocking.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "outputStallThreshold": 3,
+
+  // Minimum output character length required for output-stall detection (skips short acks/empty hits)
+  "minOutputLength": 64,
+
+  // Identical normalized errors OR strict two-error oscillation (E1 <-> E2) across bash/edit chains.
+  // Repeated-error oscillation requires exactly two distinct error classes within the oscillation window
+  // (oscThreshold = max(4, repeatedErrorThreshold + 1)); 3-class patterns (e.g. E1 <-> E2 with an
+  // occasional E3) are not detected. Raising `repeatedErrorThreshold` widens the oscillation window.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "repeatedErrorThreshold": 3,
+
+  // Consecutive failed edit/write calls targeting the same normalized file path before blocking.
+  // Set to 0 to disable (valid: 0 or integer >= 2).
+  "editLoopThreshold": 3,
+
+  // Numbered sibling files (e.g. probe1.ts, probe2.ts, probe3.ts) before blocking new writes.
+  // Disabled by default (0) to avoid false positives on numbered files. Set to >= 2 to enable.
+  "fileCopyThreshold": 0,
+
+  // Action when a top-level shell for/while/until loop is detected in bash:
+  // "warn" (notify only) | "block" (hard block in "on" mode) | "off"
+  "bashLoopAction": "warn",
+
+  // Maximum non-write/non-edit calls since the last successful write/edit before blocking.
+  // Read-only `bash` commands (e.g. `cat`, `grep`, `git status`) continue to increment `callsSinceLastWrite`.
+  // Non-read-only `bash` commands (e.g. `sed -i`, redirects, `git commit`) are treated as neutral:
+  // they neither increment nor reset `callsSinceLastWrite`, and do not reset `compactionsSinceWrite` —
+  // only successful `write`/`edit` (configured `writeTools`) reset both counters.
+  // Everyday default is 50; automatically exempt for reviewer/researcher/write-only/orchestrator
+  // and toolsets lacking write/edit. Long-running coder preset raises this to 100.
+  "noWriteProgressThreshold": 50,
+
+  // Cumulative bytes read on a single file divided by its file size before blocking redundant
+  // offset chunking (`read-offset`). Everyday default is 8 (long-running presets raise to 12).
+  // Set to 0 to disable independently of `readStaleRereadThreshold`.
+  "readOffsetMaxFactor": 8,
+
+  // Repeated full reads or identical slice reads of a file whose disk (mtimeMs, size) is unchanged
+  // before blocking (`read-offset`). Warns at `threshold - 1` when >= 3 and blocks at `threshold`
+  // (default 4: warns on 3rd unchanged read, blocks on 4th). Set to 0 to disable (valid: 0 or integer >= 2).
+  "readStaleRereadThreshold": 4,
+
+  // Number of prior content hashes kept per file path to detect no-op writes and A->B->A ping-pong
+  "writeOscillationHistory": 6,
+
+  // Normalize equivalent cross-tool actions (e.g. read(f) == `cat f`, ls(d) == `ls d`, grep == `rg`)
+  // so repeat/frequency detectors catch tool-switching spin loops
+  "crossToolAliasing": true,
+
+  // Maximum calls to any single non-write/non-polling tool before blocking (`pagination-cap`).
+  // Note: core local tools (`read`, `write`, `edit`, `bash`) are governed by `read-offset` and excluded
+  // from this count cap; this catches runaway forward-only pagination on external/MCP tools.
+  // Everyday default is 100 (long-running presets raise to 200). Set to 0 to disable the count cap.
+  "paginationToolCap": 100,
+
+  // Opt-in normalized whitespace/punctuation deduplication for search/query calls.
+  // Disabled by default (false) to avoid false positives on intentional minor query variations.
+  "paraphraseDedup": false,
+
+  // Guard against hanging interactive bash commands (vim, less, unpiped `git log`, bare `python3`,
+  // foreground `npm run dev`, `tail -f`, `ssh` without BatchMode, `sudo` without `-n`). "warn" | "block" | "off"
+  // Note: `sudo` without `-n`/`--non-interactive` is flagged even for `-y` subcommands (e.g. `sudo apt-get
+  // install -y`) because `sudo` itself can prompt for authentication. Use `sudo -n` or set "warn" to allow.
+  "interactiveCmdAction": "block",
+
+  // Guard against reading blocking device files (/dev/random, /dev/zero, FIFOs) or unbounded
+  // huge/binary files exceeding `maxReadFileBytes`. "warn" | "block" | "off"
+  "dangerousPathAction": "block",
+
+  // Maximum file size in bytes allowed for full `read` without `limit`/`lines` slicing (5 MiB).
+  // Set to 0 to disable size checks.
+  "maxReadFileBytes": 5242880,
+
+  // Maximum serialized tool input payload size in bytes (512 KiB); blocks bloated writes/args early.
+  // Set to 0 to disable.
+  "maxArgBytes": 524288,
+
+  // Check active selectedTools registry (when reported by Pi host) to catch hallucinated tool names
+  // and unparsed JSON argument strings
+  "validateToolNames": true,
+
+  // Block next tool call if assistant emits identical normalized thinking blocks (>=64 chars)
+  // this many times in a run (`reasoning-loop`). Set to 0 to disable.
+  "reasoningLoopThreshold": 3,
+
+  // Terminate if assistant emits this many consecutive turns with empty or identical non-tool text
+  // (`empty-turn`). Set to 0 to disable.
+  "emptyTurnThreshold": 3,
+
+  // Trip if context compacts this many times without a successful write/edit (`compaction-thrash`).
+  // Global default is 0 so review/research/standard sessions never trip; long-running presets set
+  // coder=5, write-only=5, orchestrator=8 under subagents.roleOverrides. Long-running `standard`-role
+  // sessions that want this guard should set it explicitly; note that non-read-only `bash` does not
+  // reset `compactionsSinceWrite` (only successful `write`/`edit` tools do).
+  "compactionThrashThreshold": 0,
+
+  // Mid-turn stream guard (`message_update`): abort generation immediately via `ctx.abort()`
+  // if the same normalized sentence or line (>= 44 chars, >= 6 words) repeats this many times
+  // in a single streaming message. Set to 0 to disable.
+  "streamLoopThreshold": 5,
+
+  // Optional soft turn-count threshold for a one-time warning on turn_end (never hard-blocks).
+  // Set to 0 (default) to disable for long-running workflows.
+  "maxTurnsWarn": 0,
+
+  // Optional soft elapsed-time threshold in milliseconds for a one-time warning on turn_end.
+  // Global default is 0; built-in long-running role presets emit a soft advisory at 1800000 ms (30 min).
+  "maxElapsedMsWarn": 0,
+
+  // Subagent, role inference, and per-role override settings.
+  // pi-watchdog does NOT spawn or orchestrate subagents; these options adapt thresholds for specialized
+  // agents/subagents and guard recursion/fanout when external subagent extensions are installed.
+  "subagents": {
+    // Enable depth/fanout guards, role inference, and hybrid coordination
+    "enabled": true,
+
+    // Maximum allowed subagent recursion depth (0 = root, blocks spawns at depth >= maxDepth)
+    "maxDepth": 3,
+
+    // Maximum subagent spawn calls (including batch arrays) allowed within `fanoutWindow` calls.
+    // Everyday default is 6 (orchestrator preset raises to 8). Set to 0 to disable fanout limits.
+    "fanoutThreshold": 6,
+
+    // Sliding call window size inspected for subagent spawn fanout bursts
+    "fanoutWindow": 12,
+
+    // Elevated consecutive/frequency repeat ceiling for pollingTools (e.g. subagent_status).
+    // Everyday default is 20 (orchestrator preset raises to 30). Set to 0 to disable.
+    "pollingMaxRepeats": 20,
+
+    // Role pinning or automatic resolution:
+    // - "auto" (default): resolve via explicit role hint (PI_WATCHDOG_ROLE / PI_SUBAGENT_ROLE)
+    //   matching subagents.roleOverrides keys first, then built-in aliases, then
+    //   optional toolset inference (if inferRoleFromTools is true), else "standard".
+    // - explicit string: pin any built-in role ("standard" | "coder" | "orchestrator" | "reviewer"
+    //   | "researcher" | "write-only") or custom role key defined in subagents.roleOverrides.
+    "roleBehavior": "auto",
+
+    // Toggle toolset-based fallback role inference when no explicit role hint matches.
+    // Set to false to only trust pinned roleBehavior or explicit role hints (defaulting else to "standard").
+    "inferRoleFromTools": true,
+
+    // Tool names recognized as read/search capabilities for toolset role inference (e.g. detecting "reviewer"
+    // requires at least one active tool in readTools and zero in writeTools).
+    "readTools": ["read", "grep", "find", "ls"],
+
+    // Tool names recognized as file-mutation capabilities for toolset role inference.
+    "writeTools": ["write", "edit"],
+
+    // Tool names recognized as spawning subagents (checked for depth & fanout; infers "orchestrator").
+    "subagentTools": ["subagent", "task", "spawn_agent", "delegate"],
+
+    // Tool names recognized as async status polling (allowed higher repeat tolerance via pollingMaxRepeats).
+    "pollingTools": ["subagent_status", "subagent_wait", "subagent_poll", "subagent_list"],
+
+    // Orchestrator coordination tools exempt from loop/progress detectors (safety checks still apply)
+    "exemptTools": ["subagent_reply", "subagent_steer", "subagent_stop", "subagent_resume"],
+
+    // Per-tool detector exemptions (supports "*" wildcard per tool).
+    // Wildcard "*" protects the 7 safety-core detectors (arg-size, malformed-tool, dangerous-path,
+    // interactive-cmd, root-search, subagent-depth, subagent-fanout); naming an explicit detector ID
+    // inside a tool's array remains an explicit per-tool override.
+    "exemptDetectorsByTool": {
+      "subagent": ["no-progress", "output-stall"],
+      "task": ["no-progress", "output-stall"],
+      "spawn_agent": ["no-progress", "output-stall"],
+      "delegate": ["no-progress", "output-stall"],
+      "subagent_status": ["no-progress", "output-stall"],
+      "subagent_wait": ["no-progress", "output-stall"],
+      "subagent_poll": ["no-progress", "output-stall"],
+      "subagent_list": ["no-progress", "output-stall"]
+    },
+
+    // Per-role configuration overrides keyed by exact role name (case-insensitive).
+    // Supports overriding any scalar guard option, `disableDetectors`, `ignoreTools`, and subagent fields
+    // (`maxDepth`, `fanoutThreshold`, `fanoutWindow`, `pollingMaxRepeats`, `exemptTools`, `exemptDetectors`, `exemptDetectorsByTool`).
+    // `exemptDetectors` lists tool-call detector IDs exempt for that role (supports "*" wildcard).
+    // `exemptDetectorsByTool` merges per tool across global, project, and base subagents configs (project/role overrides have priority).
+    // Omitted fields or explicit `null` values inherit the top-level / base subagents setting.
+    // An empty array `[]` explicitly overrides to an empty list (e.g. clearing `disableDetectors` or `exemptDetectors`).
+    "roleOverrides": {
+      // Intentionally empty by default so "standard" inherits top-level everyday defaults.
+      // Example custom override:
+      // "standard": { "noWriteProgressThreshold": 75, "maxElapsedMsWarn": null }
+      "standard": {},
+      "coder": {
+        "noWriteProgressThreshold": 100,
+        "compactionThrashThreshold": 5,
+        "paginationToolCap": 200,
+        "readOffsetMaxFactor": 12,
+        "maxTotalBlocks": 150,
+        "maxElapsedMsWarn": 1800000,
+        "exemptDetectors": []
+      },
+      "orchestrator": {
+        "noWriteProgressThreshold": 0,
+        "compactionThrashThreshold": 8,
+        "pollingMaxRepeats": 30,
+        "fanoutThreshold": 8,
+        "maxTotalBlocks": 200,
+        "maxElapsedMsWarn": 1800000,
+        "exemptDetectors": ["no-progress"]
+      },
+      "reviewer": {
+        "noWriteProgressThreshold": 0,
+        "compactionThrashThreshold": 0,
+        "paginationToolCap": 200,
+        "readOffsetMaxFactor": 12,
+        "maxElapsedMsWarn": 1800000,
+        "exemptDetectors": ["no-progress", "write-noop", "edit-loop", "file-copy"]
+      },
+      "researcher": {
+        "noWriteProgressThreshold": 0,
+        "compactionThrashThreshold": 0,
+        "paginationToolCap": 200,
+        "readOffsetMaxFactor": 12,
+        "maxElapsedMsWarn": 1800000,
+        "exemptDetectors": ["no-progress"]
+      },
+      "write-only": {
+        "noWriteProgressThreshold": 0,
+        "compactionThrashThreshold": 5,
+        "maxTotalBlocks": 150,
+        "maxElapsedMsWarn": 1800000,
+        "exemptDetectors": ["no-progress", "edit-loop", "read-offset"]
+      }
+      // Example custom subagent role (matched via PI_WATCHDOG_ROLE=qa-bot or roleBehavior: "qa-bot"):
+      // "qa-bot": {
+      //   "mode": "on",
+      //   "noWriteProgressThreshold": 0,
+      //   "exemptTools": ["run_e2e_suite"],
+      //   "exemptDetectors": ["no-progress"]
+      // }
+    },
+
+    // Enable optional atomic run summaries & cancel checks under ~/.pi/agent/logs/runs/<nonce>/
+    "sharedRunFiles": true
+  },
+
+  // Detector IDs to disable globally (supports "*" wildcard). Applies to all tool-call detectors
+  // (even safety detectors), escalation guards ("block-loop", "run-block-budget"), and turn/stream
+  // checks ("stream-loop", "reasoning-loop", "empty-turn", "compaction-thrash").
+  // Does not disable "external-cancel" (explicit parent orchestrator abort signal).
+  "disableDetectors": [],
+
+  // Tool names completely bypassed by pi-watchdog detectors
+  "ignoreTools": ["todo", "think", "reflect", "plan", "list_tools", "scratchpad"],
+
+  // Opt-in JSONL audit log (ALWAYS off by default in all modes; enable explicitly to record events):
+  // - null or false (default): disabled
+  // - true: writes to ~/.pi/agent/logs/watchdog-audit[-<session>].jsonl
+  // - "<path>": custom path (paths inside repo cwd redirect to ~/.pi/agent/logs/...)
+  "auditLog": null,
+
+  // Hash normalized file paths to 16-char SHA-256 prefixes in audit logs instead of raw paths
+  "hashAuditPaths": true,
+
+  // Maximum audit file size in bytes before rotating to `.1` (2 MiB)
+  "auditMaxBytes": 2097152,
+
+  // Maximum number of `watchdog-audit-*.jsonl` session files retained in the log directory
+  // (oldest excess files + their `.1` backups are pruned on open; 0 disables count cap)
+  "auditMaxFiles": 20,
+
+  // Maximum age in days for `watchdog-audit-*.jsonl` files in the log directory (0 disables age cap)
+  "auditMaxAgeDays": 14
+}
