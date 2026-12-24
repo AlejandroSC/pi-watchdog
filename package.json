@@ -1,6 +1,6 @@
 {
   "name": "pi-watchdog",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "type": "module",
   "keywords": [
     "pi-package",
